@@ -17,6 +17,7 @@ class User(SQLModel, table=True):
     username: str = Field(index=True, unique=True, max_length=64)
     email: str = Field(index=True, unique=True, max_length=255)
     hashed_password: str = Field(max_length=255)
+    is_admin: bool = Field(default=False)
     created_at: datetime = Field(default_factory=utc_now)
 
     tasks: list["MatrixTask"] = Relationship(back_populates="user")
