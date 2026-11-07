@@ -18,6 +18,14 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
 
+    REDIS_URL: str = "redis://localhost:6379/0"
+    CELERY_TASK_SOFT_TIME_LIMIT: int = 30
+    CELERY_TASK_HARD_TIME_LIMIT: int = 40
+    CELERY_WORKER_CONCURRENCY: int = 2
+    MAX_MATRIX_DIMENSION: int = 1200
+    MAX_ACTIVE_TASKS_PER_USER: int = 3
+    MAX_TOTAL_TASKS_PER_USER: int = 50
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

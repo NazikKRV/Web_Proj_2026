@@ -37,6 +37,8 @@ class MatrixTask(SQLModel, table=True):
 
     status: TaskStatus = Field(default=TaskStatus.QUEUED, index=True)
     progress: int = Field(default=0, ge=0, le=100)
+    current_step: str = Field(default="Waiting in queue", max_length=255)
+    worker_node: Optional[str] = Field(default=None, max_length=128)
     queue_position: Optional[int] = Field(default=None)
 
     execution_time_sec: Optional[float] = Field(default=None)
