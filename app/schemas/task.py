@@ -18,7 +18,7 @@ class MatrixTaskCreate(BaseModel):
         if self.min_val >= self.max_val:
             raise ValueError("min_val must be strictly less than max_val")
         total_ops = self.rows_a * self.cols_a * self.cols_b
-        max_ops = (settings.MAX_MATRIX_DIMENSION ** 3)
+        max_ops = settings.MAX_MATRIX_DIMENSION ** 3
         if total_ops > max_ops:
             raise ValueError(
                 f"Task complexity ({total_ops} operations) exceeds maximum allowed limit ({max_ops})"
@@ -57,9 +57,23 @@ class AdminTaskItem(MatrixTaskRead):
     username: str
 
 
+class WorkerScaleRequest(BaseModel):
+    action: str = Field(pattern=r"^(scale_up|scale_down)$")
+    step: int = Field(default=1, ge=1, le=2)
+
+
+class WorkerScaleResponse(BaseModel):
+    previous_concurrency: int
+    current_concurrency: int
+    max_concurrency_limit: int
+    message: str
+
+
 class AdminSystemOverview(BaseModel):
     instance_name: str
     worker_concurrency_limit: int
+    max_worker_concurrency_limit: int
+    max_backend_instances_limit: int
     active_tasks_count: int
     queued_tasks_count: int
     completed_tasks_count: int
