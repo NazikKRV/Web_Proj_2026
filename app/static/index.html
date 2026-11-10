@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Множення матриць — Вебзастосування</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+    <header class="header">
+        <div class="header-title">
+            <h1>Обчислення матриць (A × B)</h1>
+        </div>
+
+        <div class="header-info">
+            <span>Протокол: <strong id="proto-badge">HTTP</strong></span>
+            <span>Сервер (Load Balancer): <strong id="instance-badge">...</strong></span>
+            <button id="ping-lb-btn" type="button">Перевірити Round Robin</button>
+
+            <span id="user-panel" class="hidden">
+                | Користувач: <strong id="user-display"></strong>
+                <span id="admin-badge" class="badge-admin hidden">(Адмін)</span>
+                <button id="logout-btn" type="button">Вийти</button>
+            </span>
+        </div>
+    </header>
+
+    <main class="container">
+        <div id="alert-box" class="alert hidden"></div>
+
+        <section id="auth-section" class="box auth-box">
+            <div class="tabs">
+                <button id="tab-login" class="tab active" type="button">Вхід</button>
+                <button id="tab-register" class="tab" type="button">Реєстрація</button>
+            </div>
+
+            <form id="login-form" class="form">
+                <div class="form-row">
+                    <label for="login-username">Логін:</label>
+                    <input id="login-username" type="text" required minlength="3" maxlength="64" />
+                </div>
+                <div class="form-row">
+                    <label for="login-password">Пароль:</label>
+                    <input id="login-password" type="password" required />
+                </div>
+                <button type="submit">Увійти</button>
+            </form>
+
+            <form id="register-form" class="form hidden">
+                <div class="form-row">
+                    <label for="reg-username">Логін:</label>
+                    <input id="reg-username" type="text" required minlength="3" maxlength="64" pattern="^[a-zA-Z0-9_-]+$" />
+                </div>
+                <div class="form-row">
+                    <label for="reg-email">Email:</label>
+                    <input id="reg-email" type="email" required />
+                </div>
+                <div class="form-row">
+                    <label for="reg-password">Пароль:</label>
+                    <input id="reg-password" type="password" required minlength="8" />
+                    <small class="hint">Мін. 8 символів: велика і мала літери, цифра, спецсимвол.</small>
+                </div>
+                <button type="submit">Зареєструватися</button>
+            </form>
+        </section>
+
+        <div id="dashboard-section" class="hidden">
+            <div class="nav-bar">
+                <button id="view-client-btn" class="pill active" type="button">Задачі користувача</button>
+                <button id="view-admin-btn" class="pill hidden" type="button">Панель адміністратора</button>
+            </div>
+
+            <div id="client-view">
+                <section class="box">
+                    <h2>Створення нової задачі (Множення матриць A × B)</h2>
+                    <p class="hint">Максимальний розмір: 1200×1200. Ліміт часу обчислення: 30 секунд.</p>
+
+                    <div class="presets">
+                        <span>Швидке заповнення:</span>
+                        <button type="button" class="btn-chip" data-n="150" data-m="150" data-k="150">150×150 (Швидка)</button>
+                        <button type="button" class="btn-chip" data-n="450" data-m="450" data-k="450">450×450 (Середня)</button>
+                        <button type="button" class="btn-chip" data-n="680" data-m="680" data-k="680">680×680 (Для черги)</button>
+                        <button type="button" class="btn-chip" data-n="1150" data-m="1150" data-k="1150">1150×1150 (Таймаут &gt;30с)</button>
+                    </div>
+
+                    <form id="task-form" class="form">
+                        <div class="grid-3">
+                            <div class="form-row">
+                                <label for="rows-a">Рядків матриці A (N):</label>
+                                <input id="rows-a" type="number" min="2" max="1200" value="350" required />
+                            </div>
+                            <div class="form-row">
+                                <label for="cols-a">Стовпців A / Рядків B (M):</label>
+                                <input id="cols-a" type="number" min="2" max="1200" value="350" required />
+                            </div>
+                            <div class="form-row">
+                                <label for="cols-b">Стовпців матриці B (K):</label>
+                                <input id="cols-b" type="number" min="2" max="1200" value="350" required />
+                            </div>
+                        </div>
+
+                        <div class="grid-3">
+                            <div class="form-row">
+                                <label for="min-val">Мін. значення:</label>
+                                <input id="min-val" type="number" step="0.1" value="-10" required />
+                            </div>
+                            <div class="form-row">
+                                <label for="max-val">Макс. значення:</label>
+                                <input id="max-val" type="number" step="0.1" value="10" required />
+                            </div>
+                            <div class="form-row">
+                                <label for="random-seed">Seed (необов'язково):</label>
+                                <input id="random-seed" type="number" />
+                            </div>
+                        </div>
+
+                        <div id="complexity-preview" class="hint">
+                            Операцій множення: <strong>42 875 000</strong> (Матриця C: 350 × 350)
+                        </div>
+
+                        <div>
+                            <button type="submit">Запустити обчислення</button>
+                        </div>
+                    </form>
+                </section>
+
+                <section class="box">
+                    <h2>Поточні активні задачі та черга</h2>
+                    <div id="active-tasks-container">
+                        <p class="empty-state">Немає активних задач</p>
+                    </div>
+                </section>
+
+                <section class="box">
+                    <div class="box-header">
+                        <h2>Історія задач</h2>
+                        <button id="refresh-history-btn" type="button">Оновити список</button>
+                    </div>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Розміри (N×M×K)</th>
+                                <th>Статус</th>
+                                <th>Прогрес та етап</th>
+                                <th>Воркер</th>
+                                <th>Час (с)</th>
+                                <th>Створено</th>
+                                <th>Дія</th>
+                            </tr>
+                        </thead>
+                        <tbody id="history-tbody"></tbody>
+                    </table>
+                </section>
+            </div>
+
+            <div id="admin-view" class="hidden">
+                <section class="box">
+                    <div class="box-header">
+                        <h2>Панель адміністратора (Моніторинг системи)</h2>
+                        <div>
+                            <button id="scale-down-btn" type="button">- Зменшити воркери</button>
+                            <button id="scale-up-btn" type="button">+ Додати воркер (Масштабування)</button>
+                        </div>
+                    </div>
+
+                    <div class="stats-row">
+                        <div>Навантаження: <strong id="adm-load">0%</strong></div>
+                        <div>Воркери (активні / макс): <strong id="adm-workers-cap">2 / 6</strong></div>
+                        <div>Виконуються: <strong id="adm-active">0</strong></div>
+                        <div>У черзі: <strong id="adm-queued">0</strong></div>
+                        <div>Завершені: <strong id="adm-completed">0</strong></div>
+                        <div>Таймаут / Помилки: <strong id="adm-failed">0</strong></div>
+                    </div>
+
+                    <div class="workers-line">
+                        Активні вузли Celery: <span id="adm-worker-nodes"></span>
+                    </div>
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Користувач</th>
+                                <th>Розміри</th>
+                                <th>Статус</th>
+                                <th>Прогрес та етап</th>
+                                <th>Воркер</th>
+                                <th>Час (с)</th>
+                                <th>Дія</th>
+                            </tr>
+                        </thead>
+                        <tbody id="admin-tbody"></tbody>
+                    </table>
+                </section>
+            </div>
+        </div>
+    </main>
+
+    <div id="result-modal" class="modal hidden">
+        <div class="modal-content">
+            <div class="box-header">
+                <h3 id="modal-title">Результат обчислення</h3>
+                <button id="close-modal-btn" type="button">Закрити</button>
+            </div>
+            <div id="modal-body"></div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
