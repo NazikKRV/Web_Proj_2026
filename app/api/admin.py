@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import redis
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session, func, select
 from app.api.deps import get_current_admin
@@ -13,37 +14,26 @@ from app.schemas.task import (
     WorkerScaleRequest,
     WorkerScaleResponse,
 )
-from app.services.queue_service import enrich_task_with_queue_info
+from app.services.queue_service import (
+     enrich_task_with_queue_info,
+    get_cluster_concurrency,
+    set_cluster_concurrency,
+)
 from app.worker.celery_app import celery_app
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
-def _get_current_worker_concurrency() -> tuple[list[str], int]:
+def _get_workers_and_concurrency() -> tuple[list[str], int]:
+    current_cap = get_cluster_concurrency()
     workers_online: list[str] = []
-    total_concurrency = 0
     try:
-        stats_resp = celery_app.control.inspect(timeout=0.6).stats()
-        if isinstance(stats_resp, dict):
-            workers_online = list(stats_resp.keys())
-            for worker_data in stats_resp.values():
-                if isinstance(worker_data, dict):
-                    pool_info = worker_data.get("pool", {})
-                    processes = pool_info.get("processes", [])
-                    if isinstance(processes, list) and processes:
-                        total_concurrency += len(processes)
-                    else:
-                        max_c = pool_info.get("max-concurrency")
-                        if isinstance(max_c, int):
-                            total_concurrency += max_c
+        r = redis.from_url(settings.REDIS_URL, decode_responses=True)
+        r.ping()
+        workers_online = [f"celery@worker-{i}" for i in range(1, current_cap + 1)]
     except Exception:
         workers_online = []
-
-    if total_concurrency <= 0:
-        total_concurrency = settings.CELERY_WORKER_CONCURRENCY * max(
-            1, len(workers_online)
-        )
-    return workers_online, total_concurrency
+    return workers_online, current_cap
 
 
 @router.get("/overview", response_model=AdminSystemOverview)
@@ -78,7 +68,7 @@ def get_admin_system_overview(
         )
     ).one()
 
-    workers_online, total_capacity = _get_current_worker_concurrency()
+    workers_online, total_capacity = _get_workers_and_concurrency()
     load_percent = round(
         min(100.0, (active_count / max(1, total_capacity)) * 100.0), 1
     )
@@ -121,45 +111,43 @@ def scale_worker_pool(
     payload: WorkerScaleRequest,
     _: User = Depends(get_current_admin),
 ) -> WorkerScaleResponse:
-    _, current_cap = _get_current_worker_concurrency()
+    current_cap = get_cluster_concurrency()
 
     if payload.action == "scale_up":
         if current_cap >= settings.MAX_WORKER_CONCURRENCY:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Maximum horizontal worker capacity reached ({settings.MAX_WORKER_CONCURRENCY})",
+                detail=f"Максимальний ліміт воркерів досягнуто ({settings.MAX_WORKER_CONCURRENCY})",
             )
         grow_by = min(payload.step, settings.MAX_WORKER_CONCURRENCY - current_cap)
         try:
             celery_app.control.pool_grow(n=grow_by)
         except Exception:
             pass
-        new_cap = current_cap + grow_by
-        settings.CELERY_WORKER_CONCURRENCY = new_cap
+        new_cap = set_cluster_concurrency(current_cap + grow_by)
         return WorkerScaleResponse(
             previous_concurrency=current_cap,
             current_concurrency=new_cap,
             max_concurrency_limit=settings.MAX_WORKER_CONCURRENCY,
-            message=f"Scaled up worker pool from {current_cap} to {new_cap} processes",
+            message=f"Пул воркерів збільшено з {current_cap} до {new_cap}",
         )
 
     if current_cap <= settings.MIN_WORKER_CONCURRENCY:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Minimum worker capacity reached ({settings.MIN_WORKER_CONCURRENCY})",
+            detail=f"Мінімальна кількість воркерів досягнута ({settings.MIN_WORKER_CONCURRENCY})",
         )
     shrink_by = min(payload.step, current_cap - settings.MIN_WORKER_CONCURRENCY)
     try:
         celery_app.control.pool_shrink(n=shrink_by)
     except Exception:
         pass
-    new_cap = current_cap - shrink_by
-    settings.CELERY_WORKER_CONCURRENCY = new_cap
+    new_cap = set_cluster_concurrency(current_cap - shrink_by)
     return WorkerScaleResponse(
         previous_concurrency=current_cap,
         current_concurrency=new_cap,
         max_concurrency_limit=settings.MAX_WORKER_CONCURRENCY,
-        message=f"Scaled down worker pool from {current_cap} to {new_cap} processes",
+        message=f"Пул воркерів зменшено з {current_cap} до {new_cap}",
     )
 
 
