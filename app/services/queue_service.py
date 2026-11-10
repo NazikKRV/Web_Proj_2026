@@ -1,3 +1,4 @@
+import redis
 from fastapi import HTTPException, status
 from sqlmodel import Session, func, select
 from app.core.config import settings
@@ -5,6 +6,36 @@ from app.models.task import MatrixTask, TaskStatus
 from app.schemas.task import MatrixTaskRead
 
 OPERATIONS_PER_SECOND_PER_WORKER = 18_000_000.0
+REDIS_CONCURRENCY_KEY = "cluster:worker_concurrency"
+
+
+def get_cluster_concurrency() -> int:
+    try:
+        r = redis.from_url(settings.REDIS_URL, decode_responses=True)
+        val = r.get(REDIS_CONCURRENCY_KEY)
+        if val is not None:
+            return max(
+                settings.MIN_WORKER_CONCURRENCY,
+                min(settings.MAX_WORKER_CONCURRENCY, int(val)),
+            )
+        r.set(REDIS_CONCURRENCY_KEY, str(settings.CELERY_WORKER_CONCURRENCY))
+    except Exception:
+        pass
+    return settings.CELERY_WORKER_CONCURRENCY
+
+
+def set_cluster_concurrency(new_val: int) -> int:
+    clamped = max(
+        settings.MIN_WORKER_CONCURRENCY,
+        min(settings.MAX_WORKER_CONCURRENCY, new_val),
+    )
+    settings.CELERY_WORKER_CONCURRENCY = clamped
+    try:
+        r = redis.from_url(settings.REDIS_URL, decode_responses=True)
+        r.set(REDIS_CONCURRENCY_KEY, str(clamped))
+    except Exception:
+        pass
+    return clamped
 
 
 def estimate_task_duration_sec(rows_a: int, cols_a: int, cols_b: int, progress: int = 0) -> float:
@@ -42,7 +73,7 @@ def enforce_user_task_limits(session: Session, user_id: int) -> None:
 
 def enrich_task_with_queue_info(session: Session, task: MatrixTask) -> MatrixTaskRead:
     dto = MatrixTaskRead.model_validate(task)
-    concurrency = max(1, settings.CELERY_WORKER_CONCURRENCY)
+    concurrency = max(1, get_cluster_concurrency())
 
     if task.status == TaskStatus.PROCESSING:
         dto.queue_position = 0
