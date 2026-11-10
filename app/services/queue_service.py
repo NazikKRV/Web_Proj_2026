@@ -4,14 +4,26 @@ from sqlmodel import Session, func, select
 from app.core.config import settings
 from app.models.task import MatrixTask, TaskStatus
 from app.schemas.task import MatrixTaskRead
+from app.worker.celery_app import celery_app
 
 OPERATIONS_PER_SECOND_PER_WORKER = 18_000_000.0
 REDIS_CONCURRENCY_KEY = "cluster:worker_concurrency"
+REDIS_AUTOSCALE_KEY = "cluster:autoscale_enabled"
+REDIS_SCALE_EVENT_KEY = "cluster:last_scale_event"
+
+
+def _get_redis() -> redis.Redis | None:
+    try:
+        r = redis.from_url(settings.REDIS_URL, decode_responses=True)
+        r.ping()
+        return r
+    except Exception:
+        return None
 
 
 def get_cluster_concurrency() -> int:
-    try:
-        r = redis.from_url(settings.REDIS_URL, decode_responses=True)
+    r = _get_redis()
+    if r is not None:
         val = r.get(REDIS_CONCURRENCY_KEY)
         if val is not None:
             return max(
@@ -19,23 +31,89 @@ def get_cluster_concurrency() -> int:
                 min(settings.MAX_WORKER_CONCURRENCY, int(val)),
             )
         r.set(REDIS_CONCURRENCY_KEY, str(settings.CELERY_WORKER_CONCURRENCY))
-    except Exception:
-        pass
     return settings.CELERY_WORKER_CONCURRENCY
 
 
-def set_cluster_concurrency(new_val: int) -> int:
+def set_cluster_concurrency(new_val: int, reason: str = "") -> int:
     clamped = max(
         settings.MIN_WORKER_CONCURRENCY,
         min(settings.MAX_WORKER_CONCURRENCY, new_val),
     )
     settings.CELERY_WORKER_CONCURRENCY = clamped
-    try:
-        r = redis.from_url(settings.REDIS_URL, decode_responses=True)
+    r = _get_redis()
+    if r is not None:
         r.set(REDIS_CONCURRENCY_KEY, str(clamped))
-    except Exception:
-        pass
+        if reason:
+            r.set(REDIS_SCALE_EVENT_KEY, reason)
     return clamped
+
+
+def is_autoscale_enabled() -> bool:
+    r = _get_redis()
+    if r is not None:
+        val = r.get(REDIS_AUTOSCALE_KEY)
+        if val is None:
+            r.set(REDIS_AUTOSCALE_KEY, "1")
+            return True
+        return val == "1"
+    return True
+
+
+def set_autoscale_enabled(enabled: bool) -> bool:
+    r = _get_redis()
+    if r is not None:
+        r.set(REDIS_AUTOSCALE_KEY, "1" if enabled else "0")
+        r.set(
+            REDIS_SCALE_EVENT_KEY,
+            f"Автомасштабування {'увімкнено' if enabled else 'вимкнено'} адміністратором",
+        )
+    return enabled
+
+
+def get_last_scale_event() -> str:
+    r = _get_redis()
+    if r is not None:
+        val = r.get(REDIS_SCALE_EVENT_KEY)
+        if val:
+            return val
+    return "Базовий пул (2 воркери)"
+
+
+def check_and_autoscale_workers(session: Session) -> int:
+    current_cap = get_cluster_concurrency()
+    if not is_autoscale_enabled():
+        return current_cap
+
+    active_count = session.exec(
+        select(func.count(MatrixTask.id)).where(
+            MatrixTask.status == TaskStatus.PROCESSING
+        )
+    ).one()
+    queued_count = session.exec(
+        select(func.count(MatrixTask.id)).where(
+            MatrixTask.status == TaskStatus.QUEUED
+        )
+    ).one()
+
+    total_demand = active_count + queued_count
+
+    if total_demand > current_cap and current_cap < settings.MAX_WORKER_CONCURRENCY:
+        needed = min(
+            settings.MAX_WORKER_CONCURRENCY - current_cap,
+            total_demand - current_cap,
+        )
+        if needed > 0:
+            try:
+                celery_app.control.pool_grow(n=needed)
+            except Exception:
+                pass
+            new_cap = set_cluster_concurrency(
+                current_cap + needed,
+                reason=f"Авто-розширення: {current_cap} → {current_cap + needed} (навантаження: {total_demand} задач)",
+            )
+            return new_cap
+
+    return current_cap
 
 
 def estimate_task_duration_sec(rows_a: int, cols_a: int, cols_b: int, progress: int = 0) -> float:
@@ -73,7 +151,7 @@ def enforce_user_task_limits(session: Session, user_id: int) -> None:
 
 def enrich_task_with_queue_info(session: Session, task: MatrixTask) -> MatrixTaskRead:
     dto = MatrixTaskRead.model_validate(task)
-    concurrency = max(1, get_cluster_concurrency())
+    concurrency = max(1, check_and_autoscale_workers(session))
 
     if task.status == TaskStatus.PROCESSING:
         dto.queue_position = 0

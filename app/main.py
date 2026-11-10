@@ -37,3 +37,4 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/", include_in_schema=False)
 def serve_spa_index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+    

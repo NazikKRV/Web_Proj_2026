@@ -1,18 +1,34 @@
 import math
+import multiprocessing
 import random
 import socket
 import time
 from datetime import datetime, timezone
 from typing import Any
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlmodel import Session
-from app.db import engine
+from sqlalchemy.pool import NullPool
+from sqlmodel import Session, create_engine
+from app.core.config import settings
 from app.models.task import MatrixTask, TaskStatus
 from app.worker.celery_app import celery_app
+
+worker_engine = create_engine(
+    settings.DATABASE_URL,
+    poolclass=NullPool,
+)
 
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _get_worker_process_name() -> str:
+    proc = multiprocessing.current_process()
+    ident = getattr(proc, "_identity", None)
+    if ident and len(ident) > 0:
+        slot = ((ident[0] - 1) % settings.MAX_WORKER_CONCURRENCY) + 1
+        return f"celery@worker-{slot}"
+    return "celery@worker-1"
 
 
 def execute_matrix_multiplication(
@@ -20,8 +36,8 @@ def execute_matrix_multiplication(
     db_engine: Any = None,
     celery_task: Any = None,
 ) -> dict[str, Any]:
-    active_engine = db_engine or engine
-    worker_hostname = socket.gethostname()
+    active_engine = db_engine or worker_engine
+    worker_hostname = _get_worker_process_name()
     start_perf = time.perf_counter()
 
     with Session(active_engine) as session:

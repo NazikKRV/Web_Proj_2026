@@ -40,12 +40,18 @@ const refreshHistoryBtn = document.getElementById("refresh-history-btn");
 
 const admLoad = document.getElementById("adm-load");
 const admWorkersCap = document.getElementById("adm-workers-cap");
+const admCpu = document.getElementById("adm-cpu");
+const admRam = document.getElementById("adm-ram");
+const admAvgTime = document.getElementById("adm-avg-time");
 const admActive = document.getElementById("adm-active");
 const admQueued = document.getElementById("adm-queued");
 const admCompleted = document.getElementById("adm-completed");
 const admFailed = document.getElementById("adm-failed");
+const admScaleEvent = document.getElementById("adm-scale-event");
 const admWorkerNodes = document.getElementById("adm-worker-nodes");
+const admNodesTbody = document.getElementById("adm-nodes-tbody");
 const adminTbody = document.getElementById("admin-tbody");
+const toggleAutoscaleBtn = document.getElementById("toggle-autoscale-btn");
 const scaleUpBtn = document.getElementById("scale-up-btn");
 const scaleDownBtn = document.getElementById("scale-down-btn");
 
@@ -212,7 +218,7 @@ function renderActiveTasks(tasks) {
                         <strong>Задача #${t.id}</strong> (${t.rows_a}×${t.cols_a} × ${t.cols_a}×${t.cols_b})
                         <span class="status-pill status-${t.status}">${t.status}</span>
                     </div>
-                    <button class="btn btn-danger btn-sm" onclick="cancelUserTask(${t.id})">Скасувати</button>
+                    <button onclick="cancelUserTask(${t.id})">Скасувати</button>
                 </div>
                 <div class="progress-track">
                     <div class="progress-fill" style="width: ${t.progress}%"></div>
@@ -230,7 +236,7 @@ function renderActiveTasks(tasks) {
 
 function renderHistoryTable(tasks) {
     if (tasks.length === 0) {
-        historyTbody.innerHTML = `<tr><td colspan="8" class="empty-state">Історія задач порожня</td></tr>`;
+        historyTbody.innerHTML = `<tr><td colspan="7" class="empty-state">Історія задач порожня</td></tr>`;
         return;
     }
 
@@ -238,14 +244,16 @@ function renderHistoryTable(tasks) {
         .map((t) => {
             const created = new Date(t.created_at).toLocaleTimeString("uk-UA");
             const execSec = t.execution_time_sec !== null ? `${t.execution_time_sec} с` : "—";
-            const worker = t.worker_node || "—";
             let actionBtn = "";
             if (t.status === "COMPLETED") {
-                actionBtn = `<button class="btn btn-outline btn-sm" onclick="openResultModal(${t.id})">Результат</button>`;
+                actionBtn = `
+                    <button onclick="openResultModal(${t.id})">Результат</button>
+                    <button onclick="deleteUserTask(${t.id})">Видалити</button>
+                `;
             } else if (t.status === "QUEUED" || t.status === "PROCESSING") {
-                actionBtn = `<button class="btn btn-danger btn-sm" onclick="cancelUserTask(${t.id})">Скасувати</button>`;
-            } else if (t.error_message) {
-                actionBtn = `<span class="hint">${t.error_message}</span>`;
+                actionBtn = `<button onclick="cancelUserTask(${t.id})">Скасувати</button>`;
+            } else {
+                actionBtn = `<button onclick="deleteUserTask(${t.id})">Видалити</button>`;
             }
 
             return `
@@ -254,7 +262,6 @@ function renderHistoryTable(tasks) {
                 <td>${t.rows_a}×${t.cols_a}×${t.cols_b}</td>
                 <td><span class="status-pill status-${t.status}">${t.status}</span></td>
                 <td><strong>${t.progress}%</strong> — ${t.current_step}</td>
-                <td>${worker}</td>
                 <td>${execSec}</td>
                 <td>${created}</td>
                 <td>${actionBtn}</td>
@@ -272,25 +279,51 @@ async function fetchAdminOverview() {
 
         admLoad.textContent = `${data.cluster_load_percent}%`;
         admWorkersCap.textContent = `${data.worker_concurrency_limit} / ${data.max_worker_concurrency_limit}`;
+        admCpu.textContent = `${data.cpu_usage_percent}%`;
+        admRam.textContent = `${data.memory_usage_mb} МБ (${data.memory_usage_percent}%)`;
+        admAvgTime.textContent = `${data.avg_execution_time_sec} с`;
         admActive.textContent = data.active_tasks_count;
         admQueued.textContent = data.queued_tasks_count;
         admCompleted.textContent = data.completed_tasks_count;
         admFailed.textContent = data.failed_or_timeout_count;
+        admScaleEvent.textContent = data.last_scale_event || "Базовий пул";
+
+        if (toggleAutoscaleBtn) {
+            toggleAutoscaleBtn.textContent = `Автоскейлінг: ${data.autoscale_enabled ? "УВІМК" : "ВИМК"}`;
+        }
 
         if (data.workers_online && data.workers_online.length > 0) {
-            admWorkerNodes.innerHTML = data.workers_online
-                .map((w) => `<span class="badge badge-proto">${w}</span>`)
-                .join("");
+            admWorkerNodes.textContent = data.workers_online.join(", ");
         } else {
-            admWorkerNodes.innerHTML = `<span class="hint">Воркери оновлюються...</span>`;
+            admWorkerNodes.textContent = "немає даних";
+        }
+
+        if (admNodesTbody && data.nodes_telemetry) {
+            admNodesTbody.innerHTML = data.nodes_telemetry
+                .map((n) => {
+                    const taskInfo = n.current_task_id
+                        ? `Задача #${n.current_task_id} (${n.current_progress}%)`
+                        : "Очікування";
+                    return `
+                    <tr>
+                        <td><strong>${n.node_name}</strong></td>
+                        <td>${n.role}</td>
+                        <td><span class="status-pill status-${n.status === "BUSY" ? "PROCESSING" : "COMPLETED"}">${n.status}</span></td>
+                        <td>${taskInfo}</td>
+                        <td>${n.processed_count}</td>
+                        <td>${n.load_percent}%</td>
+                    </tr>
+                `;
+                })
+                .join("");
         }
 
         adminTbody.innerHTML = data.tasks
             .map((t) => {
                 const canCancel = t.status === "QUEUED" || t.status === "PROCESSING";
                 const btn = canCancel
-                    ? `<button class="btn btn-danger btn-sm" onclick="adminCancelTask(${t.id})">Зупинити</button>`
-                    : "—";
+                    ? `<button onclick="adminCancelTask(${t.id})">Зупинити</button>`
+                    : `<button onclick="adminDeleteTask(${t.id})">Видалити</button>`;
                 return `
                 <tr>
                     <td>#${t.id}</td>
@@ -309,6 +342,28 @@ async function fetchAdminOverview() {
         return;
     }
 }
+
+window.deleteUserTask = async function (taskId) {
+    const res = await apiFetch(`/api/tasks/${taskId}`, { method: "DELETE" });
+    if (res.ok) {
+        showAlert(`Задачу #${taskId} видалено з історії`, "success");
+        await refreshData();
+    } else {
+        const err = await res.json();
+        showAlert(err.detail || "Помилка видалення задачі");
+    }
+};
+
+window.adminDeleteTask = async function (taskId) {
+    const res = await apiFetch(`/api/admin/tasks/${taskId}`, { method: "DELETE" });
+    if (res.ok) {
+        showAlert(`Задачу #${taskId} видалено`, "success");
+        await refreshData();
+    } else {
+        const err = await res.json();
+        showAlert(err.detail || "Помилка видалення задачі");
+    }
+};
 
 window.cancelUserTask = async function (taskId) {
     const res = await apiFetch(`/api/tasks/${taskId}/cancel`, { method: "POST" });
@@ -343,19 +398,10 @@ window.openResultModal = function (taskId) {
         .join("");
 
     modalBody.innerHTML = `
-        <div class="stats-grid">
-            <div class="stat-box">
-                <span class="stat-label">Норма Фробеніуса</span>
-                <strong class="stat-value">${s.frobenius_norm}</strong>
-            </div>
-            <div class="stat-box">
-                <span class="stat-label">Сума всіх елементів</span>
-                <strong class="stat-value">${s.total_sum}</strong>
-            </div>
-            <div class="stat-box">
-                <span class="stat-label">Мін / Макс елемент</span>
-                <strong class="stat-value" style="font-size:15px">${s.min_element} / ${s.max_element}</strong>
-            </div>
+        <div class="stats-row">
+            <div>Норма Фробеніуса: <strong>${s.frobenius_norm}</strong></div>
+            <div>Сума елементів: <strong>${s.total_sum}</strong></div>
+            <div>Мін / Макс: <strong>${s.min_element} / ${s.max_element}</strong></div>
         </div>
         <p class="hint">Прев'ю верхнього лівого кута матриці C (5 × 5):</p>
         <table class="matrix-preview">
@@ -444,8 +490,8 @@ taskForm.addEventListener("submit", async (e) => {
     const minVal = parseFloat(minValInput.value);
     const maxVal = parseFloat(maxValInput.value);
 
-    if (n > 1200 || m > 1200 || k > 1200 || n < 2 || m < 2 || k < 2) {
-        showAlert("Розмірність матриць повинна бути в межах від 2 до 1200!");
+    if (n > 2000 || m > 2000 || k > 2000 || n < 2 || m < 2 || k < 2) {
+        showAlert("Розмірність матриць повинна бути в межах від 2 до 2000!");
         return;
     }
     if (minVal >= maxVal) {
@@ -503,6 +549,21 @@ viewAdminBtn.addEventListener("click", () => {
     fetchAdminOverview();
 });
 
+if (toggleAutoscaleBtn) {
+    toggleAutoscaleBtn.addEventListener("click", async () => {
+        const res = await apiFetch("/api/admin/scale", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "toggle_autoscale", step: 1 }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+            showAlert(data.message, "success");
+            fetchAdminOverview();
+        }
+    });
+}
+
 scaleUpBtn.addEventListener("click", async () => {
     const res = await apiFetch("/api/admin/scale", {
         method: "POST",
@@ -532,6 +593,37 @@ scaleDownBtn.addEventListener("click", async () => {
         showAlert(data.detail || "Не вдалося зменшити пул");
     }
 });
+
+const clearHistoryBtn = document.getElementById("clear-history-btn");
+const adminClearHistoryBtn = document.getElementById("admin-clear-history-btn");
+
+if (clearHistoryBtn) {
+    clearHistoryBtn.addEventListener("click", async () => {
+        if (!confirm("Ви впевнені, що хочете очистити свою історію задач?")) return;
+        const res = await apiFetch("/api/tasks", { method: "DELETE" });
+        if (res.ok) {
+            showAlert("Історію задач очищено", "success");
+            await refreshData();
+        } else {
+            const err = await res.json();
+            showAlert(err.detail || "Не вдалося очистити історію");
+        }
+    });
+}
+
+if (adminClearHistoryBtn) {
+    adminClearHistoryBtn.addEventListener("click", async () => {
+        if (!confirm("Ви впевнені, що хочете очистити ВСЮ історію задач кластера?")) return;
+        const res = await apiFetch("/api/admin/tasks", { method: "DELETE" });
+        if (res.ok) {
+            showAlert("Усю історію кластера очищено", "success");
+            await refreshData();
+        } else {
+            const err = await res.json();
+            showAlert(err.detail || "Не вдалося очистити історію");
+        }
+    });
+}
 
 pingLbBtn.addEventListener("click", pingLoadBalancer);
 refreshHistoryBtn.addEventListener("click", fetchUserTasks);

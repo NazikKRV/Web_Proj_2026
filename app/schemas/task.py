@@ -58,7 +58,7 @@ class AdminTaskItem(MatrixTaskRead):
 
 
 class WorkerScaleRequest(BaseModel):
-    action: str = Field(pattern=r"^(scale_up|scale_down)$")
+    action: str = Field(pattern=r"^(scale_up|scale_down|toggle_autoscale)$")
     step: int = Field(default=1, ge=1, le=2)
 
 
@@ -66,7 +66,18 @@ class WorkerScaleResponse(BaseModel):
     previous_concurrency: int
     current_concurrency: int
     max_concurrency_limit: int
+    autoscale_enabled: bool
     message: str
+
+
+class WorkerNodeTelemetry(BaseModel):
+    node_name: str
+    role: str
+    status: str
+    current_task_id: Optional[int] = None
+    current_progress: Optional[int] = None
+    processed_count: int = 0
+    load_percent: float = 0.0
 
 
 class AdminSystemOverview(BaseModel):
@@ -74,11 +85,19 @@ class AdminSystemOverview(BaseModel):
     worker_concurrency_limit: int
     max_worker_concurrency_limit: int
     max_backend_instances_limit: int
+    autoscale_enabled: bool
+    last_scale_event: str
     active_tasks_count: int
     queued_tasks_count: int
     completed_tasks_count: int
     failed_or_timeout_count: int
     cancelled_tasks_count: int
     cluster_load_percent: float
+    cpu_usage_percent: float
+    memory_usage_mb: float
+    memory_usage_percent: float
+    avg_execution_time_sec: float
+    total_operations_processed: int
     workers_online: list[str]
+    nodes_telemetry: list[WorkerNodeTelemetry]
     tasks: list[AdminTaskItem]

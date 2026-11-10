@@ -120,7 +120,7 @@ def cancel_task(
 
     if task.celery_task_id:
         try:
-            celery_app.control.revoke(task.celery_task_id, terminate=True)
+            celery_app.control.revoke(task.celery_task_id, terminate=False)
         except Exception:
             pass
 
@@ -132,3 +132,45 @@ def cancel_task(
     session.commit()
     session.refresh(task)
     return enrich_task_with_queue_info(session, task)
+
+
+@router.delete("/{task_id}")
+def delete_task(
+    task_id: int,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str]:
+    task = session.get(MatrixTask, task_id)
+    if task is None or (task.user_id != current_user.id and not current_user.is_admin):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found",
+        )
+    if task.status in (TaskStatus.QUEUED, TaskStatus.PROCESSING):
+        if task.celery_task_id:
+            try:
+                celery_app.control.revoke(task.celery_task_id, terminate=False)
+            except Exception:
+                pass
+    session.delete(task)
+    session.commit()
+    return {"status": "ok", "message": f"Task #{task_id} deleted"}
+
+
+@router.delete("")
+def clear_user_task_history(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str]:
+    tasks = list(
+        session.exec(
+            select(MatrixTask).where(
+                MatrixTask.user_id == current_user.id,
+                MatrixTask.status.not_in([TaskStatus.QUEUED, TaskStatus.PROCESSING]),
+            )
+        ).all()
+    )
+    for t in tasks:
+        session.delete(t)
+    session.commit()
+    return {"status": "ok", "message": f"Deleted {len(tasks)} tasks"}
