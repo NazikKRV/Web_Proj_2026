@@ -61,13 +61,14 @@ const modalBody = document.getElementById("modal-body");
 const closeModalBtn = document.getElementById("close-modal-btn");
 
 function updateProtocolBadge() {
+    if (!protoBadge) return;
     const isHttps = window.location.protocol === "https:";
     protoBadge.textContent = isHttps ? "HTTPS (TLS)" : "HTTP";
 }
 
 function updateInstanceFromHeaders(response) {
     const instance = response.headers.get("X-Backend-Instance");
-    if (instance) {
+    if (instance && instanceBadge) {
         instanceBadge.textContent = instance;
         instanceBadge.classList.add("pulse");
         setTimeout(() => instanceBadge.classList.remove("pulse"), 250);
@@ -93,14 +94,17 @@ async function apiFetch(url, options = {}) {
 }
 
 async function pingLoadBalancer() {
+    if (!instanceBadge) return;
     try {
         const res = await apiFetch("/api/health");
         const data = await res.json();
-        if (data.instance) {
+        if (data.instance && instanceBadge) {
             instanceBadge.textContent = data.instance;
         }
     } catch {
-        instanceBadge.textContent = "offline";
+        if (instanceBadge) {
+            instanceBadge.textContent = "offline";
+        }
     }
 }
 
@@ -286,16 +290,20 @@ async function fetchAdminOverview() {
         admQueued.textContent = data.queued_tasks_count;
         admCompleted.textContent = data.completed_tasks_count;
         admFailed.textContent = data.failed_or_timeout_count;
-        admScaleEvent.textContent = data.last_scale_event || "Базовий пул";
+        if (admScaleEvent) {
+            admScaleEvent.textContent = data.last_scale_event || "Базовий пул";
+        }
 
         if (toggleAutoscaleBtn) {
             toggleAutoscaleBtn.textContent = `Автоскейлінг: ${data.autoscale_enabled ? "УВІМК" : "ВИМК"}`;
         }
 
-        if (data.workers_online && data.workers_online.length > 0) {
-            admWorkerNodes.textContent = data.workers_online.join(", ");
-        } else {
-            admWorkerNodes.textContent = "немає даних";
+        if (admWorkerNodes) {
+            if (data.workers_online && data.workers_online.length > 0) {
+                admWorkerNodes.textContent = data.workers_online.join(", ");
+            } else {
+                admWorkerNodes.textContent = "немає даних";
+            }
         }
 
         if (admNodesTbody && data.nodes_telemetry) {
@@ -625,11 +633,10 @@ if (adminClearHistoryBtn) {
     });
 }
 
-pingLbBtn.addEventListener("click", pingLoadBalancer);
+if (pingLbBtn) pingLbBtn.addEventListener("click", pingLoadBalancer);
 refreshHistoryBtn.addEventListener("click", fetchUserTasks);
 closeModalBtn.addEventListener("click", () => resultModal.classList.add("hidden"));
 
 updateProtocolBadge();
 updateComplexityPreview();
-pingLoadBalancer();
 checkSession();

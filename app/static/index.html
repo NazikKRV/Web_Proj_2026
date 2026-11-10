@@ -13,12 +13,8 @@
         </div>
 
         <div class="header-info">
-            <span>Протокол: <strong id="proto-badge">HTTP</strong></span>
-            <span>Сервер (Load Balancer): <strong id="instance-badge">...</strong></span>
-            <button id="ping-lb-btn" type="button">Перевірити Round Robin</button>
-
             <span id="user-panel" class="hidden">
-                | Користувач: <strong id="user-display"></strong>
+                Користувач: <strong id="user-display"></strong>
                 <span id="admin-badge" class="badge-admin hidden">(Адмін)</span>
                 <button id="logout-btn" type="button">Вийти</button>
             </span>
@@ -180,11 +176,6 @@
                         <div>Таймаут / Помилки: <strong id="adm-failed">0</strong></div>
                     </div>
 
-                    <div class="workers-line">
-                        Подія масштабування: <strong id="adm-scale-event">Базовий пул (2 воркери)</strong>
-                        | Активні вузли: <span id="adm-worker-nodes"></span>
-                    </div>
-
                     <h3 style="font-size:14px; margin: 12px 0 6px;">Стан серверів FastAPI та воркерів Celery</h3>
                     <table style="margin-bottom: 16px;">
                         <thead>
@@ -200,7 +191,10 @@
                         <tbody id="adm-nodes-tbody"></tbody>
                     </table>
 
-                    <h3 style="font-size:14px; margin: 12px 0 6px;">Усі процеси та задачі користувачів</h3>
+                    <div class="box-header" style="margin: 12px 0 6px;">
+                        <h3 style="font-size:14px; margin: 0;">Усі процеси та задачі користувачів</h3>
+                        <button id="admin-clear-history-btn" type="button">Очистити історію</button>
+                    </div>
                     <table>
                         <thead>
                             <tr>

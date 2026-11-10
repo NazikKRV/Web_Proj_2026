@@ -7,6 +7,7 @@ from app.models.task import MatrixTask, TaskStatus
 from app.models.user import User
 from app.schemas.task import MatrixTaskCreate, MatrixTaskRead
 from app.services.queue_service import (
+    check_and_autoscale_workers,
     enforce_user_task_limits,
     enrich_task_with_queue_info,
 )
@@ -40,14 +41,13 @@ def create_matrix_task(
     session.commit()
     session.refresh(task)
 
-    enriched = enrich_task_with_queue_info(session, task)
-    task.queue_position = enriched.queue_position
-    session.add(task)
-    session.commit()
+    check_and_autoscale_workers(session)
 
     try:
         async_result = multiply_matrices_task.delay(task.id)
         task.celery_task_id = async_result.id
+        enriched = enrich_task_with_queue_info(session, task)
+        task.queue_position = enriched.queue_position
         session.add(task)
         session.commit()
         session.refresh(task)
@@ -63,7 +63,7 @@ def create_matrix_task(
             detail="Task broker is currently unavailable",
         )
 
-    return enrich_task_with_queue_info(session, task)
+    return enriched
 
 
 @router.get("", response_model=list[MatrixTaskRead])

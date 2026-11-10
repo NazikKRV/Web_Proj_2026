@@ -4,12 +4,12 @@ from sqlmodel import Session, func, select
 from app.core.config import settings
 from app.models.task import MatrixTask, TaskStatus
 from app.schemas.task import MatrixTaskRead
-from app.worker.celery_app import celery_app
 
 OPERATIONS_PER_SECOND_PER_WORKER = 18_000_000.0
 REDIS_CONCURRENCY_KEY = "cluster:worker_concurrency"
 REDIS_AUTOSCALE_KEY = "cluster:autoscale_enabled"
 REDIS_SCALE_EVENT_KEY = "cluster:last_scale_event"
+REDIS_SCALE_LOCK_KEY = "cluster:scale_lock"
 
 
 def _get_redis() -> redis.Redis | None:
@@ -19,6 +19,13 @@ def _get_redis() -> redis.Redis | None:
         return r
     except Exception:
         return None
+
+
+def sync_celery_pool_to_target(target_cap: int) -> int:
+    return max(
+        settings.MIN_WORKER_CONCURRENCY,
+        min(settings.MAX_WORKER_CONCURRENCY, target_cap),
+    )
 
 
 def get_cluster_concurrency() -> int:
@@ -98,20 +105,21 @@ def check_and_autoscale_workers(session: Session) -> int:
     total_demand = active_count + queued_count
 
     if total_demand > current_cap and current_cap < settings.MAX_WORKER_CONCURRENCY:
-        needed = min(
-            settings.MAX_WORKER_CONCURRENCY - current_cap,
-            total_demand - current_cap,
-        )
-        if needed > 0:
-            try:
-                celery_app.control.pool_grow(n=needed)
-            except Exception:
-                pass
-            new_cap = set_cluster_concurrency(
-                current_cap + needed,
-                reason=f"Авто-розширення: {current_cap} → {current_cap + needed} (навантаження: {total_demand} задач)",
+        r = _get_redis()
+        lock_acquired = True
+        if r is not None:
+            lock_acquired = bool(r.set(REDIS_SCALE_LOCK_KEY, "1", nx=True, ex=1))
+        if lock_acquired:
+            current_cap = get_cluster_concurrency()
+            target_cap = min(
+                settings.MAX_WORKER_CONCURRENCY,
+                max(current_cap, total_demand),
             )
-            return new_cap
+            if target_cap > current_cap:
+                return set_cluster_concurrency(
+                    target_cap,
+                    reason=f"Авто-розширення: {current_cap} → {target_cap} (навантаження: {total_demand} задач)",
+                )
 
     return current_cap
 
@@ -151,7 +159,6 @@ def enforce_user_task_limits(session: Session, user_id: int) -> None:
 
 def enrich_task_with_queue_info(session: Session, task: MatrixTask) -> MatrixTaskRead:
     dto = MatrixTaskRead.model_validate(task)
-    concurrency = max(1, check_and_autoscale_workers(session))
 
     if task.status == TaskStatus.PROCESSING:
         dto.queue_position = 0
@@ -166,6 +173,8 @@ def enrich_task_with_queue_info(session: Session, task: MatrixTask) -> MatrixTas
         dto.estimated_wait_sec = 0.0
         dto.queue_message = None
         return dto
+
+    concurrency = max(1, check_and_autoscale_workers(session))
 
     processing_tasks = list(
         session.exec(
@@ -185,8 +194,9 @@ def enrich_task_with_queue_info(session: Session, task: MatrixTask) -> MatrixTas
 
     position = len(queued_ahead) if queued_ahead else 1
     active_count = len(processing_tasks)
+    free_slots = max(0, concurrency - active_count)
 
-    if active_count < concurrency and position <= (concurrency - active_count):
+    if free_slots > 0 and position <= free_slots:
         dto.queue_position = 0
         dto.estimated_wait_sec = estimate_task_duration_sec(
             task.rows_a, task.cols_a, task.cols_b, 0
@@ -194,6 +204,7 @@ def enrich_task_with_queue_info(session: Session, task: MatrixTask) -> MatrixTas
         dto.queue_message = "Worker available, starting execution immediately"
         return dto
 
+    waiting_pos = max(1, position - free_slots)
     work_ahead_sec = sum(
         estimate_task_duration_sec(t.rows_a, t.cols_a, t.cols_b, t.progress)
         for t in processing_tasks
@@ -204,10 +215,10 @@ def enrich_task_with_queue_info(session: Session, task: MatrixTask) -> MatrixTas
     )
 
     wait_sec = round(max(1.0, work_ahead_sec / concurrency), 1)
-    dto.queue_position = position
+    dto.queue_position = waiting_pos
     dto.estimated_wait_sec = wait_sec
     dto.queue_message = (
-        f"All workers busy. Queued at position #{position} "
+        f"All workers busy. Queued at position #{waiting_pos} "
         f"(estimated wait: ~{wait_sec}s)"
     )
     return dto

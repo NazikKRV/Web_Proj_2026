@@ -23,6 +23,7 @@ from app.services.queue_service import (
     is_autoscale_enabled,
     set_autoscale_enabled,
     set_cluster_concurrency,
+    sync_celery_pool_to_target,
 )
 from app.worker.celery_app import celery_app
 
@@ -138,8 +139,9 @@ def get_admin_system_overview(
 
     for idx in range(total_capacity):
         w_name = f"celery@worker-{idx + 1}"
-        if idx < len(active_tasks_list):
-            running = active_tasks_list[idx]
+        running = next((t for t in active_tasks_list if t.worker_node == w_name), None)
+        node_completed = sum(1 for t in completed_tasks if t.worker_node == w_name)
+        if running is not None:
             nodes_telemetry.append(
                 WorkerNodeTelemetry(
                     node_name=w_name,
@@ -147,7 +149,7 @@ def get_admin_system_overview(
                     status="BUSY",
                     current_task_id=running.id,
                     current_progress=running.progress,
-                    processed_count=(completed_count // max(1, total_capacity)),
+                    processed_count=node_completed,
                     load_percent=95.0,
                 )
             )
@@ -159,7 +161,7 @@ def get_admin_system_overview(
                     status="IDLE",
                     current_task_id=None,
                     current_progress=None,
-                    processed_count=(completed_count // max(1, total_capacity)),
+                    processed_count=node_completed,
                     load_percent=1.2,
                 )
             )
@@ -230,13 +232,11 @@ def scale_worker_pool(
                 detail=f"Максимальний ліміт воркерів досягнуто ({settings.MAX_WORKER_CONCURRENCY})",
             )
         grow_by = min(payload.step, settings.MAX_WORKER_CONCURRENCY - current_cap)
-        try:
-            celery_app.control.pool_grow(n=grow_by)
-        except Exception:
-            pass
+        target_cap = current_cap + grow_by
+        sync_celery_pool_to_target(target_cap)
         new_cap = set_cluster_concurrency(
-            current_cap + grow_by,
-            reason=f"Ручне збільшення пулу: {current_cap} → {current_cap + grow_by}",
+            target_cap,
+            reason=f"Ручне збільшення пулу: {current_cap} → {target_cap}",
         )
         return WorkerScaleResponse(
             previous_concurrency=current_cap,
@@ -252,13 +252,11 @@ def scale_worker_pool(
             detail=f"Мінімальна кількість воркерів досягнута ({settings.MIN_WORKER_CONCURRENCY})",
         )
     shrink_by = min(payload.step, current_cap - settings.MIN_WORKER_CONCURRENCY)
-    try:
-        celery_app.control.pool_shrink(n=shrink_by)
-    except Exception:
-        pass
+    target_cap = current_cap - shrink_by
+    sync_celery_pool_to_target(target_cap)
     new_cap = set_cluster_concurrency(
-        current_cap - shrink_by,
-        reason=f"Ручне зменшення пулу: {current_cap} → {current_cap - shrink_by}",
+        target_cap,
+        reason=f"Ручне зменшення пулу: {current_cap} → {target_cap}",
     )
     return WorkerScaleResponse(
         previous_concurrency=current_cap,
@@ -290,7 +288,7 @@ def admin_cancel_task(
 
     if task.celery_task_id:
         try:
-            celery_app.control.revoke(task.celery_task_id, terminate=True)
+            celery_app.control.revoke(task.celery_task_id, terminate=False)
         except Exception:
             pass
 
@@ -319,7 +317,7 @@ def admin_delete_task(
     if task.status in (TaskStatus.QUEUED, TaskStatus.PROCESSING):
         if task.celery_task_id:
             try:
-                celery_app.control.revoke(task.celery_task_id, terminate=True)
+                celery_app.control.revoke(task.celery_task_id, terminate=False)
             except Exception:
                 pass
     session.delete(task)
